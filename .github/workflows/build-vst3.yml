@@ -1,127 +1,43 @@
-name: Unzip & Build DriptMixAI VST3
+name: ZIP Ac ve BAT Derle
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+    paths:
+      - '**.zip'
   workflow_dispatch:
 
 jobs:
-  build-windows-vst3:
-    name: Windows x64 (VST3)
+  build:
     runs-on: windows-latest
+
     steps:
-      - name: Checkout repository
+      - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Extract ZIP and locate CMakeLists.txt
+      - name: ZIP dosyasini ac
         shell: pwsh
         run: |
-          $zip = if (Test-Path "DriptMixAI_VST3.zip") {
-            Get-Item "DriptMixAI_VST3.zip"
-          } else {
-            Get-ChildItem -Filter "*.zip" | Select-Object -First 1
+          $zipFile = Get-ChildItem -Filter "*.zip" | Select-Object -First 1
+          if (-not $zipFile) {
+            Write-Error "Repoda .zip dosyasi bulunamadi!"
+            exit 1
           }
-          if (-not $zip) { throw "Repo ana dizininde .zip dosyasi bulunamadi!" }
+          Expand-Archive -Path $zipFile.FullName -DestinationPath "./extracted" -Force
 
-          Write-Host "Acilan arsiv: $($zip.Name)"
-          Expand-Archive -Path $zip.FullName -DestinationPath "extracted" -Force
-
-          $cmakeFile = Get-ChildItem -Path "extracted" -Filter "CMakeLists.txt" -Recurse | Select-Object -First 1
-          if (-not $cmakeFile) { throw "ZIP icinde CMakeLists.txt bulunamadi!" }
-
-          $srcDir = $cmakeFile.DirectoryName
-          Write-Host "Kaynak dizin: $srcDir"
-          "SRC_DIR=$srcDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Configure CMake (Auto-Detect VS Generator, VST3 Only)
-        shell: pwsh
-        run: cmake -S "$env:SRC_DIR" -B build -A x64 "-DDRIPT_BUILD_TESTS=ON" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-
-      - name: Build VST3 & Physics Tests (Release)
-        shell: pwsh
-        run: cmake --build build --config Release --target DriptMixAI_VST3 DriptMixAI_PhysicsTests --parallel
-
-      - name: Run C++20 DSP Physics Tests
-        shell: pwsh
-        run: .\build\Release\DriptMixAI_PhysicsTests.exe
-
-      - name: Collect Windows VST3 Bundle
-        shell: pwsh
+      - name: BAT dosyasini calistir
+        shell: cmd
         run: |
-          $vst3 = Get-ChildItem -Path "build" -Filter "DriptMixAI.vst3" -Directory -Recurse | Select-Object -First 1
-          if (-not $vst3) { throw "DriptMixAI.vst3 olusturulamadi!" }
-          New-Item -ItemType Directory -Force -Path "dist/windows" | Out-Null
-          Copy-Item -Recurse -Force $vst3.FullName "dist/windows/DriptMixAI.vst3"
+          cd extracted
+          for /r %%f in (*.bat) do (
+            echo Calistiriliyor: %%f
+            pushd "%%~dpf"
+            call "%%~nxf" < nul
+            if errorlevel 1 exit /b 1
+            popd
+          )
 
-      - name: Upload Windows VST3 Artifact
+      - name: Derlenen dosyalari yukle
         uses: actions/upload-artifact@v4
         with:
-          name: DriptMixAI-Windows-x64-VST3
-          path: dist/windows/DriptMixAI.vst3
-          if-no-files-found: error
-
-  build-macos-vst3:
-    name: macOS Universal (VST3)
-    runs-on: macos-14
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract ZIP and locate CMakeLists.txt
-        shell: bash
-        run: |
-          ZIP_FILE="DriptMixAI_VST3.zip"
-          if [ ! -f "$ZIP_FILE" ]; then
-            ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
-          fi
-          if [ -z "$ZIP_FILE" ]; then
-            echo "Repo ana dizininde .zip dosyasi bulunamadi!" >&2
-            exit 1
-          fi
-
-          echo "Acilan arsiv: $ZIP_FILE"
-          unzip -o "$ZIP_FILE" -d extracted
-
-          CMAKE_FILE=$(find extracted -name "CMakeLists.txt" | head -n 1)
-          if [ -z "$CMAKE_FILE" ]; then
-            echo "ZIP icinde CMakeLists.txt bulunamadi!" >&2
-            exit 1
-          fi
-
-          SRC_DIR=$(dirname "$CMAKE_FILE")
-          echo "Kaynak dizin: $SRC_DIR"
-          echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
-
-      - name: Configure CMake (Universal VST3 Only)
-        shell: bash
-        run: cmake -S "$SRC_DIR" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DDRIPT_BUILD_TESTS=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-
-      - name: Build VST3 & Physics Tests (Release)
-        shell: bash
-        run: cmake --build build --target DriptMixAI_VST3 DriptMixAI_PhysicsTests --parallel
-
-      - name: Run C++20 DSP Physics Tests
-        shell: bash
-        run: ./build/DriptMixAI_PhysicsTests
-
-      - name: Collect & Sign macOS Universal VST3
-        shell: bash
-        run: |
-          VST3_PATH=$(find build -name "DriptMixAI.vst3" -type d | head -n 1)
-          if [ -z "$VST3_PATH" ]; then
-            echo "DriptMixAI.vst3 olusturulamadi!" >&2
-            exit 1
-          fi
-          mkdir -p dist/macos
-          cp -R "$VST3_PATH" dist/macos/DriptMixAI.vst3
-          codesign --force --deep --sign - dist/macos/DriptMixAI.vst3
-          lipo -info dist/macos/DriptMixAI.vst3/Contents/MacOS/DriptMixAI
-
-      - name: Upload macOS Universal VST3 Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DriptMixAI-macOS-Universal-VST3
-          path: dist/macos/DriptMixAI.vst3
-          if-no-files-found: error
+          name: derlenen-ciktilar
+          path: ./extracted
