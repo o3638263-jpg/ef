@@ -12,33 +12,32 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Find and Extract ZIP
+      - name: Find, Extract ZIP and Patch JUCE 8 MSVC Overload
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
           $zip = Get-ChildItem -Path . -Filter "*STRATA*MIDI*.zip" -Recurse | Select-Object -First 1
-          if (-not $zip) {
-            $zip = Get-ChildItem -Path . -Filter "*.zip" -File | Select-Object -First 1
-          }
-          if (-not $zip) {
-            throw "Repoda .zip dosyasi bulunamadi!"
-          }
+          if (-not $zip) { $zip = Get-ChildItem -Path . -Filter "*.zip" -File | Select-Object -First 1 }
+          if (-not $zip) { throw "Repoda .zip dosyasi bulunamadi!" }
 
           Write-Host "Bulunan ZIP: $($zip.FullName)"
           Expand-Archive -Path $zip.FullName -DestinationPath "extracted" -Force
 
           $cmakeFile = Get-ChildItem -Path "extracted" -Filter "CMakeLists.txt" -Recurse |
-            Where-Object { $_.FullName -notmatch "JUCE" } |
-            Select-Object -First 1
-
-          if (-not $cmakeFile) {
-            throw "ZIP icinde CMakeLists.txt bulunamadi!"
-          }
+            Where-Object { $_.FullName -notmatch "JUCE" } | Select-Object -First 1
+          if (-not $cmakeFile) { throw "ZIP icinde CMakeLists.txt bulunamadi!" }
 
           $srcDir = $cmakeFile.Directory.FullName
-          Write-Host "Kaynak klasoru: $srcDir"
           "SRC_DIR=$srcDir" >> $env:GITHUB_ENV
+
+          # JUCE 8 MSVC C2668 fix: explicit juce::Rectangle<float>
+          $prFile = Join-Path $srcDir "src\ui\PianoRollViewComponent.cpp"
+          if (Test-Path $prFile) {
+            $txt = Get-Content -Path $prFile -Raw
+            $txt = $txt.Replace("marqueeRect_.intersects({ x1, y, x2 - x1, rowH })", "marqueeRect_.intersects(juce::Rectangle<float>(x1, y, x2 - x1, rowH))")
+            Set-Content -Path $prFile -Value $txt -NoNewline
+          }
 
       - name: Configure and Build VST3 Only
         shell: pwsh
@@ -46,7 +45,6 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           cmake -S "$env:SRC_DIR" -B build -A x64 `
-            -DCMAKE_BUILD_TYPE=Release `
             -DSTRATA_BUILD_PLUGIN=ON `
             -DSTRATA_BUILD_QA=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -60,9 +58,7 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           $vst3 = Get-ChildItem -Path "build" -Filter "*.vst3" -Directory -Recurse | Select-Object -First 1
-          if (-not $vst3) {
-            throw "Derlenen .vst3 paketi bulunamadi!"
-          }
+          if (-not $vst3) { throw "Derlenen .vst3 paketi bulunamadi!" }
 
           $modelsSrc = Join-Path $env:SRC_DIR "models"
           $vst3Bin = Join-Path $vst3.FullName "Contents\x86_64-win"
@@ -74,7 +70,6 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path "release_vst3" | Out-Null
           Copy-Item -Path $vst3.FullName -Destination "release_vst3\" -Recurse -Force
-          Write-Host "Hazir VST3: release_vst3\$($vst3.Name)"
 
       - name: Upload VST3 Artifact
         uses: actions/upload-artifact@v4
