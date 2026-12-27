@@ -1,4 +1,4 @@
-name: ZIP Ac ve BAT Derle
+name: ZIP Ac ve VST3 Derle
 
 on:
   push:
@@ -7,12 +7,15 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-vst3:
     runs-on: windows-latest
 
     steps:
       - name: Depoyu indir
         uses: actions/checkout@v4
+
+      - name: MSBuild kur (.sln projeleri icin)
+        uses: microsoft/setup-msbuild@v2
 
       - name: ZIP dosyasini ac
         shell: pwsh
@@ -22,22 +25,55 @@ jobs:
             Write-Error "Repoda .zip dosyasi bulunamadi!"
             exit 1
           }
-          Expand-Archive -Path $zipFile.FullName -DestinationPath "./extracted" -Force
+          Expand-Archive -Path $zipFile.FullName -DestinationPath "./source" -Force
 
-      - name: BAT dosyasini calistir
-        shell: cmd
+      - name: VST3 projesini derle
+        shell: pwsh
         run: |
-          cd extracted
-          for /r %%f in (*.bat) do (
-            echo Calistiriliyor: %%f
-            pushd "%%~dpf"
-            call "%%~nxf" < nul
-            if errorlevel 1 exit /b 1
-            popd
-          )
+          $cmake = Get-ChildItem -Path "./source" -Filter "CMakeLists.txt" -Recurse |
+            Where-Object { $_.FullName -notmatch '\\(JUCE|vst3sdk|modules)\\' } |
+            Sort-Object { $_.FullName.Length } |
+            Select-Object -First 1
 
-      - name: Derlenen dosyalari yukle
+          $sln = Get-ChildItem -Path "./source" -Filter "*.sln" -Recurse |
+            Sort-Object { $_.FullName.Length } |
+            Select-Object -First 1
+
+          if ($cmake) {
+            Write-Host "CMake projesi bulundu: $($cmake.DirectoryName)"
+            cmake -S $cmake.DirectoryName -B ./build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build ./build --config Release --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          elseif ($sln) {
+            Write-Host "Visual Studio projesi bulundu: $($sln.FullName)"
+            msbuild $sln.FullName /p:Configuration=Release /p:Platform=x64 /m
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          else {
+            Write-Error "ZIP icinde CMakeLists.txt veya .sln dosyasi bulunamadi!"
+            exit 1
+          }
+
+      - name: VST3 ciktilarini topla
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "./vst3_output" | Out-Null
+          $vst3Items = Get-ChildItem -Path "./build", "./source" -Filter "*.vst3" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -notmatch '\.vst3' }
+
+          if (-not $vst3Items) {
+            Write-Error "Derleme bitti ancak .vst3 dosyasi olusmadi!"
+            exit 1
+          }
+
+          foreach ($item in $vst3Items) {
+            Copy-Item -Path $item.FullName -Destination "./vst3_output" -Recurse -Force
+          }
+
+      - name: VST3 dosyasini yukle
         uses: actions/upload-artifact@v4
         with:
-          name: derlenen-ciktilar
-          path: ./extracted
+          name: derlenen-vst3
+          path: ./vst3_output
