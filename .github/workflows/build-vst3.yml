@@ -36,12 +36,13 @@ jobs:
           Write-Host "Kaynak dizin: $srcDir"
           "SRC_DIR=$srcDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Configure CMake (Plugin Only, Tests Off)
+      - name: Configure CMake (Auto-Detect Visual Studio, VST3 Only)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "C:\Program Files\Common Files\VST3" | Out-Null
+          cmake --version
           cmake -S "$env:SRC_DIR" -B build `
-            -G "Visual Studio 17 2022" -A x64 `
+            -A x64 `
             -DPITCHFLOW_BUILD_PLUGIN=ON `
             -DPITCHFLOW_BUILD_TESTS=OFF
 
@@ -53,20 +54,21 @@ jobs:
       - name: Verify VST3 Binary (PE x64 & SHA-256)
         shell: pwsh
         run: |
-          $bin = "build\PitchFlow_artefacts\Release\VST3\PITCHFLOW.vst3\Contents\x86_64-win\PITCHFLOW.vst3"
-          if (-not (Test-Path $bin)) {
-            Write-Error "VST3 binary oluşturulamadı: $bin"
+          $bin = Get-ChildItem -Path "build\PitchFlow_artefacts\Release\VST3" -Filter "*.vst3" -File -Recurse |
+                 Select-Object -First 1
+          if (-not $bin) {
+            Write-Error "VST3 binary oluşturulamadı."
             exit 1
           }
-          $bytes = [IO.File]::ReadAllBytes($bin)
+          $bytes = [IO.File]::ReadAllBytes($bin.FullName)
           $pe    = [BitConverter]::ToInt32($bytes, 0x3C)
           $mach  = [BitConverter]::ToUInt16($bytes, $pe + 4)
           if ($mach -ne 0x8664) {
             Write-Error "Binary mimarisi x86_64 değil."
             exit 1
           }
-          $hash = (Get-FileHash $bin -Algorithm SHA256).Hash
-          Write-Host "PE x86_64 OK | SHA-256: $hash"
+          $hash = (Get-FileHash $bin.FullName -Algorithm SHA256).Hash
+          Write-Host "PE x86_64 OK | $($bin.FullName) | SHA-256: $hash"
 
       - name: Upload PITCHFLOW.vst3 Artifact
         uses: actions/upload-artifact@v4
